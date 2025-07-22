@@ -1,0 +1,126 @@
+Qhala RSCM Models – Codebase Overview
+Purpose
+This application is a resource and skill capacity management API, designed to:
+
+Extract skills from text (NLP)
+Recommend users for projects and vice versa
+Analyze and manage feedback
+Support advanced team and skill analytics
+Key Components & Flow
+1. API Layer (api.py)
+Framework: FastAPI (served via Gunicorn/Uvicorn in production)
+
+Endpoints:
+
+/health – Health check (verifies DB and model readiness)
+/extract-skills – Extracts skills from input text using NLP models
+/recommend/users-for-project – Recommends users for a given project
+/recommend/projects-for-user – Recommends projects for a user
+/recommend/skills-for-user – Suggests skills for user growth
+/recommend/team-composition – Suggests optimal team for a project
+/feedback and related endpoints – Collects and analyzes feedback
+Additional endpoints for trending skills, analytics, and batch operations
+Middleware:
+
+CORS (for frontend integration)
+Custom security headers (for HTTP security best practices)
+Lifecycle:
+
+On startup, connects to MongoDB and loads core ML models into app.state
+On shutdown, closes DB connections
+2. Core Services
+Skill Extraction (enhanced_skill_extractor.py):
+
+Loads a NER model and a sentence transformer for skill extraction and similarity
+Uses Redis for caching if enabled
+Extracts and normalizes skills from free text
+Scoring & Recommendation (scoring_utils.py):
+
+Functions like calculate_skill_match compute how well a user’s skills match project requirements (now capped at 100%)
+Other utilities for user availability, growth opportunity, etc.
+Recommendation Services (services):
+
+user_recommendation.py: Recommends users for projects
+project_recommendation.py: Recommends projects for users
+Both use skill extraction, scoring, and feedback data
+Feedback Management (feedback_manager.py):
+
+Collects, stores, and analyzes feedback on recommendations
+Adjusts recommendation weights based on feedback
+3. Data Layer
+MongoDB:
+
+Stores users, projects, skills, feedback, and analytics data
+Accessed via pymongo with connection details from environment variables
+Skill & Project Taxonomies:
+
+JSON files in training (e.g., QhalaRSCM.skills.json, projects.json)
+Used for skill normalization, project requirements, and analytics
+4. Machine Learning Models
+NER Model:
+
+Used for extracting skill entities from text
+Loaded from FINAL_NLP_MODEL
+Sentence Transformer:
+
+Used for semantic similarity between skills
+Model name: all-MiniLM-L6-v2 (downloaded/cached at runtime)
+5. Deployment & Environment
+Dockerized:
+
+Uses a multi-stage Dockerfile for a slim, CPU-only image
+Sets up cache directories for HuggingFace and PyTorch models
+Runs as a non-root user for security
+Cloud Run:
+
+Deployed as a container to Google Cloud Run
+Environment variables (DB connection, etc.) passed via YAML or .env file
+6. Testing
+Automated Tests (test.py):
+
+Runs through all major endpoints (skill extraction, recommendations, feedback, analytics)
+Uses requests to simulate frontend/API usage
+Manual Testing:
+
+Endpoints can be tested via Swagger UI (/docs) or with scripts/cURL
+How Everything Works Together
+Startup:
+
+FastAPI app starts, connects to MongoDB, loads ML models, and initializes services.
+Request Flow:
+
+Frontend or client sends requests (e.g., extract skills, get recommendations).
+API endpoint receives request, validates input, and calls the relevant service.
+Services use ML models and database data to process and return results.
+Feedback endpoints allow users to rate recommendations, which are stored and used to improve future suggestions.
+Data Flow:
+
+User/project/skill data is stored in MongoDB.
+Skills and projects are normalized using the taxonomy JSON files.
+ML models are used for NLP tasks and semantic similarity.
+Deployment:
+
+Code is containerized and deployed to Cloud Run.
+Environment variables configure DB and model paths.
+Health checks and logs ensure service reliability.
+Summary Table
+Layer	Technology	Purpose
+API	FastAPI	REST endpoints for all features
+ML/NLP	PyTorch, Transformers, SentenceTransformers	Skill extraction, similarity
+Data	MongoDB	Persistent storage
+Recommendation	Custom Python	User/project/skill matching
+Feedback	Custom Python	Collect and analyze feedback
+Deployment	Docker, Cloud Run	Containerized, scalable API
+Knowledge Transfer Tips
+For LLMs:
+
+The API is modular: endpoints call service classes, which use ML models and DB.
+Skill extraction and matching are central to recommendations.
+Feedback is used to adapt and improve recommendations.
+All configuration is via environment variables for portability.
+For Developers:
+
+To add new endpoints, create a service and register a route in api.py.
+To update models, replace files in models and update loading logic if needed.
+To change scoring logic, edit scoring_utils.py.
+To extend analytics, add new endpoints and MongoDB queries.

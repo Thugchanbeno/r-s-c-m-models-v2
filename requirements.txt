@@ -1,0 +1,31 @@
+# CPU-only PyTorch index (must be at top)
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# Base packages
+setuptools==69.0.3
+wheel==0.42.0
+numpy==1.26.2
+pandas==2.1.4
+
+# ML packages (CPU only)
+scikit-learn==1.4.0
+torch==2.2.0+cpu
+sentence-transformers==2.5.1
+transformers==4.37.2
+redis==5.0.1
+fuzzywuzzy==0.18.0
+python-Levenshtein==0.23.0
+
+# Web framework
+fastapi==0.104.1
+uvicorn==0.24.0
+gunicorn==20.1.0
+
+# Database
+pymongo==4.6.3
+
+# Utils
+python-dotenv==1.0.0
+pydantic==2.5.1
+functions-framework==3.3.0
+flask==2.2.5
