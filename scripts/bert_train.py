@@ -3,6 +3,7 @@ import json
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+import re
 from datasets import Dataset, DatasetDict 
 from seqeval.metrics import classification_report, accuracy_score
 from transformers import (
@@ -14,14 +15,24 @@ from transformers import (
 )
 
 #%%
-# --- Configuration ---
 MODEL_CHECKPOINT = "distilbert-base-uncased"
-LABEL_LIST = ["O", "B-SKILL", "I-SKILL"]
-LABEL_TO_ID = {label: i for i, label in enumerate(LABEL_LIST)}
-ID_TO_LABEL = {i: label for i, label in enumerate(LABEL_LIST)}
-OUTPUT_DIR = "FINAL_NLP_MODEL" 
+OUTPUT_DIR = "CV_ENTITY_EXTRACTION_MODEL" # New output directory for the new model
 TRAIN_FILE = "train.txt"
 EVAL_FILE = "eval.txt"
+
+# --- MODIFIED: Expanded LABEL_LIST for all CV entities ---
+LABEL_LIST = [
+    "O",
+    "B-NAME", "I-NAME",
+    "B-TITLE", "I-TITLE",
+    "B-EMAIL", "I-EMAIL",
+    "B-PHONE", "I-PHONE",
+    "B-SKILL", "I-SKILL",
+    "B-EXPERIENCE", "I-EXPERIENCE",
+    "B-EDUCATION", "I-EDUCATION",
+]
+LABEL_TO_ID = {label: i for i, label in enumerate(LABEL_LIST)}
+ID_TO_LABEL = {i: label for i, label in enumerate(LABEL_LIST)}
 
 #%%
 # --- 1. Load and Parse Data ---
@@ -96,21 +107,14 @@ def tokenize_and_align_labels(examples):
             if word_idx is None:
                 label_ids.append(-100)
             elif word_idx != previous_word_idx:
-                try:
-                    label_ids.append(LABEL_TO_ID[label_sequence[word_idx]])
-                except (IndexError, KeyError): # Combined exception handling
-                    label_ids.append(LABEL_TO_ID["O"])
+                label_ids.append(LABEL_TO_ID[label_sequence[word_idx]])
             else:
-                if previous_word_idx < len(label_sequence):
-                    original_label_for_word = label_sequence[previous_word_idx]
-                    if original_label_for_word == "B-SKILL":
-                        label_ids.append(LABEL_TO_ID["I-SKILL"])
-                    elif original_label_for_word == "I-SKILL":
-                        label_ids.append(LABEL_TO_ID["I-SKILL"])
-                    else:
-                        label_ids.append(LABEL_TO_ID["O"])
+                # This logic correctly handles sub-tokens for any entity type
+                original_label = label_sequence[previous_word_idx]
+                if original_label.startswith("B-"):
+                    label_ids.append(LABEL_TO_ID["I-" + original_label[2:]])
                 else:
-                    label_ids.append(LABEL_TO_ID["O"])
+                    label_ids.append(LABEL_TO_ID[original_label])
             previous_word_idx = word_idx
         labels.append(label_ids)
     tokenized_inputs["labels"] = labels
@@ -141,43 +145,40 @@ def compute_metrics(p):
     report_dict = classification_report(
         true_labels, true_predictions, output_dict=True, zero_division=0
     )
-    overall_accuracy = accuracy_score(true_labels, true_predictions)
     
+    # General metrics
     results = {
         "precision": report_dict["weighted avg"]["precision"],
         "recall": report_dict["weighted avg"]["recall"],
         "f1": report_dict["weighted avg"]["f1-score"],
-        "accuracy": overall_accuracy
+        "accuracy": accuracy_score(true_labels, true_predictions)
     }
     
-    if "SKILL" in report_dict:
-        results["SKILL_precision"] = report_dict["SKILL"]["precision"]
-        results["SKILL_recall"] = report_dict["SKILL"]["recall"]
-        results["SKILL_f1"] = report_dict["SKILL"]["f1-score"]
-        results["SKILL_support"] = report_dict["SKILL"]["support"]
-    else:
-        results["SKILL_precision"] = 0.0
-        results["SKILL_recall"] = 0.0
-        results["SKILL_f1"] = 0.0
-        results["SKILL_support"] = 0
+    # Add metrics for each entity type found in the report
+    for label, metrics in report_dict.items():
+        if isinstance(metrics, dict) and 'f1-score' in metrics:
+            results[f"{label}_f1"] = metrics["f1-score"]
+            results[f"{label}_precision"] = metrics["precision"]
+            results[f"{label}_recall"] = metrics["recall"]
+            
     return results
 
 #%%
 # --- 5. Training Arguments ---
 args = TrainingArguments(
     output_dir=OUTPUT_DIR,
-    learning_rate=2e-5,
+    learning_rate=3e-5, # Slightly higher learning rate can be good for NER
     per_device_train_batch_size=8,
     per_device_eval_batch_size=8,
-    num_train_epochs=20, 
+    num_train_epochs=20, # 15-20 is a good range to start
     weight_decay=0.01,
     eval_strategy="epoch",
     save_strategy="epoch",
     load_best_model_at_end=True,
-    metric_for_best_model="SKILL_f1",
+    metric_for_best_model="f1", # Use the overall weighted F1 score
+    greater_is_better=True,
     save_total_limit=2,
     logging_strategy="epoch",
-    # report_to="tensorboard", 
 )
 
 #%%
@@ -242,99 +243,72 @@ print(f"The 'trainer.model' object holds the best model based on 'SKILL_f1'.")
 
 #%%
 # --- 11. Prediction Function ---
-def predict_ner_refined(text, model_to_use, tokenizer_to_use, current_label_list):
-    model_to_use.eval()
-    device = model_to_use.device
-    current_id_to_label = {i: label for i, label in enumerate(current_label_list)}
-
-    encoding = tokenizer_to_use(
-        text, return_tensors="pt", truncation=True, is_split_into_words=False,
-        padding="max_length", max_length=512
-    )
-    input_ids = encoding["input_ids"].to(device)
-    attention_mask = encoding["attention_mask"].to(device)
+def predict_entities(text, model, tokenizer, id2label):
+    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=512)
+    inputs = {k: v.to(model.device) for k, v in inputs.items()}
 
     with torch.no_grad():
-        outputs = model_to_use(input_ids=input_ids, attention_mask=attention_mask)
-        logits = outputs.logits
-        predictions = torch.argmax(logits, dim=-1).squeeze().tolist()
+        logits = model(**inputs).logits
 
-    tokens = tokenizer_to_use.convert_ids_to_tokens(input_ids.squeeze().tolist())
+    predictions = torch.argmax(logits, dim=2)
+    tokens = tokenizer.convert_ids_to_tokens(inputs["input_ids"][0])
     
-    actual_tokens, actual_predictions = [], []
-    for token, pred_id in zip(tokens, predictions):
-        if token == tokenizer_to_use.pad_token: break
-        if token not in [tokenizer_to_use.cls_token, tokenizer_to_use.sep_token]:
-            actual_tokens.append(token)
-            actual_predictions.append(pred_id)
+    results = {"text": text, "entities": []}
+    current_entity = None
 
-    skills, current_skill_tokens = [], []
-    for token, pred_id in zip(actual_tokens, actual_predictions):
-        label = current_id_to_label.get(pred_id, "O")
-        if label == "B-SKILL":
-            if current_skill_tokens: skills.append(tokenizer_to_use.convert_tokens_to_string(current_skill_tokens))
-            current_skill_tokens = [token]
-        elif label == "I-SKILL":
-            if current_skill_tokens: current_skill_tokens.append(token)
-            # else: current_skill_tokens = [token] # Optional: Start skill on I-SKILL if no B-SKILL
-        else:
-            if current_skill_tokens: skills.append(tokenizer_to_use.convert_tokens_to_string(current_skill_tokens))
-            current_skill_tokens = []
-    if current_skill_tokens: skills.append(tokenizer_to_use.convert_tokens_to_string(current_skill_tokens))
+    for token, pred_id in zip(tokens, predictions[0]):
+        if token in [tokenizer.cls_token, tokenizer.sep_token, tokenizer.pad_token]:
+            continue
 
-    token_labels_detailed = [(token, current_id_to_label.get(pred_id, "O")) for token, pred_id in zip(actual_tokens, actual_predictions)]
-    return skills, token_labels_detailed
+        label = id2label[pred_id.item()]
+        
+        if label.startswith("B-"):
+            if current_entity:
+                results["entities"].append(current_entity)
+            current_entity = {"label": label[2:], "text": token}
+        elif label.startswith("I-"):
+            if current_entity and current_entity["label"] == label[2:]:
+                current_entity["text"] += token.replace("##", "")
+            else: # If an I- tag appears without a B- tag, treat it as a B- tag
+                if current_entity:
+                    results["entities"].append(current_entity)
+                current_entity = {"label": label[2:], "text": token}
+        else: # Label is "O"
+            if current_entity:
+                results["entities"].append(current_entity)
+            current_entity = None
+            
+    if current_entity:
+        results["entities"].append(current_entity)
+        
+    # Clean up token spacing
+    for entity in results["entities"]:
+        entity["text"] = entity["text"].replace(" ##", "").replace("##", "")
+
+    return results
 
 #%%
 # --- 12. Example Usage of Prediction ---
-# Using the model directly from the trainer:
-loaded_model_for_pred = trainer.model
-loaded_tokenizer_for_pred = tokenizer
+print("\n--- Testing the best model ---")
+best_model = trainer.model
+test_cv_text = """
+KALYAN DAS Full Stack Developer Mobile: +91-8910461642 Email: kalyandas512@gmail.com
+PROFESSIONAL SUMMARY: Experienced Full Stack Developer with a strong background in developing scalable web applications using React and Node.js.
+EDUCATION: B.Tech in Computer Science and Engineering MAKAUT, West Bengal
+"""
+prediction_result = predict_entities(test_cv_text, best_model, tokenizer, ID_TO_LABEL)
+print(json.dumps(prediction_result, indent=2))
 
-# Or, load from a saved directory (example):
-# model_path_example = f"{OUTPUT_DIR}/checkpoint-XXXX" # Replace XXXX with actual checkpoint number
-# loaded_model_for_pred = AutoModelForTokenClassification.from_pretrained(model_path_example)
-# loaded_tokenizer_for_pred = AutoTokenizer.from_pretrained(model_path_example)
-
-test_text_1 = (
-    "Develop a digital platform using Software Development and Construction Knowledge to manage ongoing construction projects, "
-    "track progress, and manage resources efficiently. The project will also require UX Design, Agile Project Management, and API Integration."
-)
-extracted_skills_1, token_labels_1 = predict_ner_refined(
-    test_text_1, loaded_model_for_pred, loaded_tokenizer_for_pred, LABEL_LIST
-)
-print("\n--- Test Prediction 1 ---")
-print(f"Text: {test_text_1}")
-print(f"Extracted skills: {extracted_skills_1}")
-# print("Token labels (condensed):") # Optional: for more detail
-# for token, label in token_labels_1:
-#     if label != "O": print(f"  {token}: {label}")
-
-#%%
-test_text_2 = "We need experts in Machine Learning, Python programming, and advanced Data Analysis."
-extracted_skills_2, _ = predict_ner_refined( # Ignoring token_labels_2 for brevity
-    test_text_2, loaded_model_for_pred, loaded_tokenizer_for_pred, LABEL_LIST
-)
-print("\n--- Test Prediction 2 ---")
-print(f"Text: {test_text_2}")
-print(f"Extracted skills: {extracted_skills_2}")
 
 #%%
 # --- 13. Evaluate the Best Model on the Evaluation Set ---
 print("\nEvaluating the best model on the evaluation set...")
-if trainer.eval_dataset:
-    eval_results = trainer.evaluate(eval_dataset=tokenized_datasets["eval"])
-    print("\n--- Evaluation Results ---")
-    for key, value in eval_results.items():
-        if isinstance(value, float):
-            print(f"{key.replace('eval_', '').capitalize()}: {value:.4f}")
-        else:
-            print(f"{key.replace('eval_', '').capitalize()}: {value}")
-    # Optional: Save evaluation results to a JSON file
-    with open(f"{OUTPUT_DIR}/evaluation_summary.json", "w") as f:
-        json.dump(eval_results, f, indent=4)
-    print(f"\nEvaluation summary saved to {OUTPUT_DIR}/evaluation_summary.json")
-else:
-    print("No evaluation dataset found in the trainer for formal evaluation.")
+eval_results = trainer.evaluate()
+print("\n--- Final Evaluation Results ---")
+print(json.dumps(eval_results, indent=2))
+
+with open(f"{OUTPUT_DIR}/evaluation_summary.json", "w") as f:
+    json.dump(eval_results, f, indent=4)
+print(f"\nEvaluation summary saved to {OUTPUT_DIR}/evaluation_summary.json")
 
 # %%

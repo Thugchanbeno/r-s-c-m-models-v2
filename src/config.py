@@ -16,7 +16,8 @@ class Settings:
         self.redis_enabled = os.getenv("REDIS_ENABLED", "false").lower() == "true"
         
         # Models
-        self.model_base_path = os.getenv("MODEL_BASE_PATH", "models/FINAL_NLP_MODEL")
+        self.skill_model_base_path = os.getenv("SKILL_MODEL_BASE_PATH", "models/FINAL_NLP_MODEL")
+        self.cv_model_base_path = os.getenv("CV_MODEL_BASE_PATH", "scripts/cv_entity_extraction_model")
         self.sentence_transformer_model = os.getenv("SENTENCE_TRANSFORMER_MODEL", "all-MiniLM-L6-v2")
         
         # API

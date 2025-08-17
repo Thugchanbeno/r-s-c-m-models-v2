@@ -350,6 +350,6 @@ class SkillRecommendationService:
         
         return {
             "totalHours": total_hours,
-            "estimatedWeeks": max(1, total_hours // 10),  # Assuming 10 hours per week
-            "estimatedMonths": max(1, total_hours // 40)   # Assuming 40 hours per month
+            "estimatedWeeks": max(1, total_hours // 10),
+            "estimatedMonths": max(1, total_hours // 40)  
         }

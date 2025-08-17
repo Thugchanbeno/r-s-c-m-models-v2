@@ -42,12 +42,29 @@ model_cache/
 *.pkl
 *.bin
 *.safetensors
+*.pt
+*.pth
+tokenizer.json
+special_tokens_map.json
+tokenizer_config.json
+vocab.txt
+
+# Training data and corpus files
+*_training_corpus*.txt
+*_corpus_for_training.txt
+final_training_corpus.txt
+ner_training_corpus*.txt
 
 # Data
 data/cache/
 data/temp/
 *.csv
 *.json
+
+# Test artifacts
+.coverage
+htmlcov/
+.pytest_cache/
 
 # Logs
 logs/
